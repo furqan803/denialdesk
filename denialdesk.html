@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DenialDesk</title>
+<meta name="claude:search" content="DenialDesk is a denial management and follow-up tracker for medical billing teams. Import denied claims from CSV, see which to work first, draft appeal letters, track status and view practice reports. It includes a user guide and sample data.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f3f6f5;--card:#fff;--ink:#12302e;--mute:#546b69;--line:#d3dedc;--main:#0f6b63;--on:#fff;--warn:#96590a;--bad:#b3261e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e1b1a;--card:#152624;--ink:#e4efed;--mute:#9bb3b0;--line:#2b4340;--main:#4fc2b5;--on:#06201d;--warn:#f0b45c;--bad:#ff8a80;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0e1b1a;--card:#152624;--ink:#e4efed;--mute:#9bb3b0;--line:#2b4340;--main:#4fc2b5;--on:#06201d;--warn:#f0b45c;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "IBM Plex Sans",system-ui,sans-serif}
+main{max-width:60rem;margin:auto;padding:1rem}
+h1{margin:0;font-size:1.6rem}h2{font-size:1.15rem}h3{font-size:1rem;margin-bottom:.3rem}
+nav,.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+nav{margin:.8rem 0;border-bottom:1px solid var(--line);padding-bottom:.6rem}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.4rem .7rem}
+button{cursor:pointer}button.p,nav button[aria-current=true]{background:var(--main);color:var(--on);border-color:var(--main)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--main);outline-offset:2px}
+textarea{width:100%;min-height:9rem}
+.box{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.9rem;margin:.8rem 0}
+.wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;background:var(--card)}
+th,td{text-align:left;padding:.55rem;border-bottom:1px solid var(--line);white-space:nowrap}
+.n{font-variant-numeric:tabular-nums;font-weight:700}.bad{color:var(--bad)}.warn{color:var(--warn)}.mute{color:var(--mute)}
+label{display:block;margin:.5rem 0}
+</style>
+</head>
+<body>
+<main>
+<h1>DenialDesk</h1>
+<div class="mute">Work the right denied claim first.</div>
+<nav id="nav"></nav>
+<div id="msg" class="warn" role="status"></div>
+<div id="view"></div>
+</main>
+<script>
+const R={
+4:["Modifier missing or inconsistent","Check the modifier against the notes, correct it and resubmit.",0],
+11:["Diagnosis does not match the procedure","Have a coder review the notes, correct the code if supported, and resubmit.",0],
+16:["Claim has missing or wrong information","Read the remark code (RARC), fix that field and send a corrected claim.",0],
+18:["Exact duplicate claim","Check the original claim’s status. Do not resend it.",0],
+22:["Another payer may be primary","Confirm coordination of benefits with the patient and bill the primary payer.",0],
+27:["Coverage had ended","Verify eligibility for the service date. Appeal only with proof of active coverage.","The patient’s coverage was active on the date of service. Proof of eligibility is enclosed."],
+29:["Filing deadline passed","Find proof of timely submission, such as a clearinghouse acceptance report.","The claim was submitted within the filing limit. The acceptance report is enclosed."],
+50:["Not considered medically necessary","Compare with the payer’s coverage policy and appeal with clinical records.","The service was medically necessary for this patient. The enclosed records document the clinical findings and reason for treatment."],
+97:["Bundled into another service","Check bundling edits and the notes. Appeal only if the service was separate.","This service was separate and distinct from the other billed service, as the enclosed notes show."],
+109:["Sent to the wrong payer","Verify the correct payer or plan and bill them.",0],
+197:["Prior authorization missing","Look for an authorization number. If there is none, check the payer’s retro-authorization rules.","Authorization requirements were met, or an exception applies. Supporting records and any authorization details are enclosed."]};
+const ST=["New","In progress","Appealed","Resubmitted","Won","Lost"],COL=["client","claim","patient_ref","payer","amount","carc","denial_date","window_days","status","follow_up","notes"];
+let D=[],tab="Queue",sel=null,fc="",closed=false,ask=false;
+try{D=JSON.parse(localStorage.getItem("dd")||"[]")}catch(e){}
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const money=n=>"$"+Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
+const iso=d=>d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+const open=c=>c.status!="Won"&&c.status!="Lost";
+const left=c=>{const d=new Date(c.denial_date+"T00:00"),t=new Date();t.setHours(0,0,0,0);d.setDate(d.getDate()+ +c.window_days);return Math.round((d-t)/864e5)};
+const score=c=>{const l=left(c);return c.amount*(l<0?.1:l<=14?3:l<=30?2:1)};
+const info=c=>R[c.carc]||["Code not in the built-in list","Look up the code on the remittance and payer policy.",0];
+function save(){try{localStorage.setItem("dd",JSON.stringify(D))}catch(e){say("Could not save in this browser. Export your data before closing.")}}
+function say(t){$("msg").textContent=t}
+function parse(t){const rows=[];let r=[],v="",q=false;
+for(let i=0;i<t.length;i++){const c=t[i];
+if(q){if(c=='"'){if(t[i+1]=='"'){v+='"';i++}else q=false}else v+=c}
+else if(c=='"')q=true;else if(c==","){r.push(v);v=""}else if(c=="\n"){r.push(v);rows.push(r);r=[];v=""}else if(c!="\r")v+=c}
+r.push(v);rows.push(r);return rows.filter(x=>x.join("").trim())}
+function add(text){const [h,...rows]=parse(text.replace(/^\uFEFF/,""));
+const H=(h||[]).map(x=>x.trim().toLowerCase());
+const miss=COL.slice(0,7).filter(k=>!H.includes(k));
+if(miss.length)return say("Import stopped. Missing columns: "+miss.join(", "));
+let ok=0;const bad=[];
+rows.forEach((r,i)=>{const o={};COL.forEach(k=>o[k]=(r[H.indexOf(k)]||"").trim());
+o.amount=Number(o.amount.replace(/[$,]/g,""));o.carc=o.carc.replace(/^(CO|PR|OA|PI)-?/i,"");o.window_days=Number(o.window_days)||90;
+if(!ST.includes(o.status))o.status="New";
+if(!o.claim||!(o.amount>0)||!/^\d{4}-\d\d-\d\d$/.test(o.denial_date)||isNaN(Date.parse(o.denial_date)))return bad.push(i+2);
+const j=D.findIndex(x=>x.claim==o.claim&&x.client==o.client);j<0?D.push(o):D[j]=o;ok++});
+save();draw();say(ok+" claims imported."+(bad.length?" Skipped rows: "+bad.join(", ")+" (check claim, amount and date).":""))}
+function sample(){const ago=n=>{const d=new Date();d.setDate(d.getDate()-n);return iso(d)};
+add(COL.slice(0,8)+"\n"+[["Demo Clinic A","A-1001","PT-01","Sample Health Plan",1850,197,80],["Demo Clinic A","A-1002","PT-02","Example Mutual",420,16,10],["Demo Clinic B","B-2001","PT-03","Sample Health Plan",3200,50,65],["Demo Clinic B","B-2002","PT-04","Test Insurance Co",760,97,30],["Demo Clinic B","B-2003","PT-05","Example Mutual",980,29,95]].map(r=>[...r.slice(0,6),ago(r[6]),90].join()).join("\n"))}
+function letter(c){const a=info(c)[2];if(!a)return "";
+return `Date: ${iso(new Date())}
+To: Appeals Department, ${c.payer}
+Re: Appeal of claim ${c.claim}, patient reference ${c.patient_ref}
+Amount: ${money(c.amount)} | Denial code: ${c.carc} | Denial date: ${c.denial_date}
+
+We request reconsideration of this claim, denied as: ${info(c)[0].toLowerCase()}.
+
+${a}
+
+[Add patient name, member ID, date of service and specific facts]
+
+Please reprocess the claim or send the written basis for upholding the denial.
+
+Sincerely,
+[Name, title, practice, NPI]`}
+const clients=()=>[...new Set(D.map(c=>c.client))];
+function csv(){return [COL,...D.map(c=>COL.map(k=>c[k]??""))].map(r=>r.map(v=>{v=String(v);if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join()).join("\n")}
+async function copy(id){const e=$(id);try{await navigator.clipboard.writeText(e.value);say("Copied.")}catch(x){e.select();say("Press Ctrl+C to copy the selected text.")}}
+const V={
+Queue(){const list=D.filter(c=>(closed||open(c))&&(!fc||c.client==fc)).sort((a,b)=>open(b)-open(a)||score(b)-score(a));
+if(!D.length)return `<div class="box"><h2>No claims yet</h2><p>Load sample data to try the app, or import your CSV.</p><button class="p" onclick="sample()">Load sample data</button></div>`;
+return `<div class="row"><select aria-label="Practice" onchange="fc=this.value;draw()"><option value="">All practices</option>${clients().map(x=>`<option ${x==fc?"selected":""}>${esc(x)}</option>`).join("")}</select><label><input type="checkbox" ${closed?"checked":""} onchange="closed=this.checked;draw()"> Show closed</label></div>
+<div class="wrap"><table><tr><th>Claim</th><th>Amount</th><th>Days left</th><th>Reason</th><th>Status</th><th></th></tr>${list.map(c=>{const l=left(c);return `<tr><td>${esc(c.claim)}<div class="mute">${esc(c.client)}</div></td><td class="n">${money(c.amount)}</td><td class="n ${l<=14?"bad":l<=30?"warn":""}">${l<0?"Expired":l}</td><td>${esc(c.carc)}: ${info(c)[0]}</td><td>${c.status}${c.follow_up&&c.follow_up<=iso(new Date())&&open(c)?'<div class="bad">Follow up now</div>':""}</td><td><button onclick="sel=${D.indexOf(c)};tab='Claim';draw()">Open</button></td></tr>`}).join("")}</table></div>`},
+Claim(){const c=D[sel],l=letter(c);
+return `<button onclick="tab='Queue';draw()">Back to queue</button><div class="box"><h2>${esc(c.claim)}, ${money(c.amount)}</h2><div>${esc(c.payer)}, ${esc(c.client)}</div><h3>${info(c)[0]}</h3><p>${info(c)[1]}</p>
+<label>Status <select onchange="D[sel].status=this.value;save()">${ST.map(s=>`<option ${s==c.status?"selected":""}>${s}</option>`).join("")}</select></label>
+<label>Next follow-up <input type="date" value="${esc(c.follow_up)}" onchange="D[sel].follow_up=this.value;save()"></label>
+<label>Appeal window in days <input type="number" min="1" value="${+c.window_days}" onchange="D[sel].window_days=+this.value||90;save()"></label>
+<label>Notes<textarea onchange="D[sel].notes=this.value;save()">${esc(c.notes)}</textarea></label></div>
+<div class="box">${l?`<h2>Appeal draft</h2><textarea id="let" style="min-height:22rem">${esc(l)}</textarea><label><input type="checkbox" onchange="$('cp').disabled=!this.checked"> I checked the facts and filled in every bracket</label><button class="p" id="cp" disabled onclick="copy('let')">Copy letter</button>`:`<h2>No appeal letter for this code</h2><p>This is usually fixed by correcting or rerouting the claim. Follow the step above.</p>`}</div>`},
+Import(){return `<div class="box"><h2>Import claims</h2><p>Required columns: ${COL.slice(0,7).join(", ")}. Dates as YYYY-MM-DD.</p><input type="file" accept=".csv" aria-label="CSV file" onchange="this.files[0]&&this.files[0].text().then(add)"><h3>Or paste CSV</h3><textarea id="in">${COL.slice(0,8)}\n</textarea><div class="row"><button class="p" onclick="add($('in').value)">Import claims</button><button onclick="sample()">Load sample data</button></div></div>
+<div class="box"><h2>Backup</h2><div class="row"><button onclick="$('out').value=csv();copy('out')">Export CSV</button><button onclick="ask=true;draw()">Delete all data</button></div>${ask?`<p class="bad">Delete every claim in this browser? <button onclick="D=[];ask=false;save();draw()">Yes, delete</button> <button onclick="ask=false;draw()">Keep data</button></p>`:""}<textarea id="out" aria-label="Exported CSV" readonly></textarea></div>`},
+Report(){const sum=a=>money(a.reduce((s,c)=>s+c.amount,0));
+const t=clients().map(n=>{const a=D.filter(c=>c.client==n);return [n,a.filter(open).length,sum(a.filter(open)),sum(a.filter(c=>c.status=="Won")),a.filter(c=>open(c)&&left(c)<0).length]});
+return `<h2>Practice report</h2><div class="wrap"><table><tr><th>Practice</th><th>Open</th><th>Open amount</th><th>Won</th><th>Expired</th></tr>${t.map(r=>`<tr>${r.map(x=>`<td>${esc(x)}</td>`).join("")}</tr>`).join("")}</table></div><textarea id="rep" aria-label="Report text">${esc(t.map(r=>`${r[0]}: ${r[1]} open (${r[2]}), won ${r[3]}, expired ${r[4]}`).join("\n"))}</textarea><button onclick="copy('rep')">Copy report</button>`},
+Guide(){return `<div class="box"><h2>User guide</h2><h3>Daily routine</h3><ol><li>Import new denials from the Import tab. A claim with the same number and practice is updated, not duplicated.</li><li>Open the Queue and start from the top. Higher amounts and closer deadlines rank first. Expired claims drop down.</li><li>Open a claim, follow the suggested step, then set status, follow-up date and notes.</li><li>For an appeal, edit the draft, fill every [bracket], tick the check box and copy it.</li><li>Send the Report to each practice weekly.</li></ol>
+<h3>CSV columns</h3><p><b>client</b> practice name, <b>claim</b> claim number, <b>patient_ref</b> internal ID (not the name), <b>payer</b>, <b>amount</b>, <b>carc</b> code such as 197 or CO-197, <b>denial_date</b>. Optional: <b>window_days</b> (default 90), status, follow_up, notes.</p>
+<h3>Deadlines</h3><p>Appeal windows differ by payer and plan. Always confirm the window and change it on the claim.</p>
+<h3>Data and safety</h3><p>Data stays in this browser only. There is no login or team sharing, so export a backup often. This is a demo version and is not HIPAA compliant: use made-up data only, never real patient information. Suggestions and letters are templates, not billing or legal advice.</p></div>`}};
+function draw(){say("");$("nav").innerHTML=["Queue","Import","Report","Guide"].map(t=>`<button aria-current="${t==tab}" onclick="tab='${t}';ask=false;draw()">${t}</button>`).join("");$("view").innerHTML=V[tab]()}
+draw();
+</script>
+</body>
+</html>
